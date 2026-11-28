@@ -22,13 +22,14 @@ experiments/
 docs/
 
 # ---- 一次性诊断脚本 ----
-scripts/probe_*.py
-scripts/test_single_eval.py
+backend/scripts/probe_*.py
+backend/scripts/test_single_eval.py
 
 # ---- 前端 ----
 frontend/node_modules/
 frontend/dist/
-app/static/dist/
+backend/dist/
+backend/build/
 
 # ---- IDE ----
 .idea/
@@ -43,8 +44,8 @@ app/static/dist/
 Thumbs.db
 
 # 一次性诊断脚本（调试期产物，不入库）
-scripts/check_chroma.py
-scripts/check_security.py
-scripts/check_table_chunks.py
-scripts/dump_kb_text.py
-scripts/reload_docs.py
+backend/scripts/check_chroma.py
+backend/scripts/check_security.py
+backend/scripts/check_table_chunks.py
+backend/scripts/dump_kb_text.py
+backend/scripts/reload_docs.py

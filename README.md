@@ -16,38 +16,56 @@
 | 引用溯源 | 回答标注 [n]，可展开查看来源文档、章节与原文片段 |
 | 流式输出 | SSE 协议打字机效果，前端 Vue 3 + Vite |
 
-## 二、架构图
+## 二、项目结构与架构
 
+```text
+rag_kb/
+├── frontend/                         Vue 3 + Vite
+│   ├── src/                          页面、组件、API 与 SSE 客户端
+│   └── dist/                         生产构建产物
+├── backend/
+│   ├── src/app/
+│   │   ├── api/                      HTTP 路由、身份依赖、SSE 编码
+│   │   ├── schemas/                  请求、图状态与检索结果结构
+│   │   ├── services/
+│   │   │   ├── rag/                  图装配、节点、检索、入库编排
+│   │   │   └── reimbursement/        信息收集、费用规则、草稿业务
+│   │   ├── repositories/             用户、会话、报销和文档登记读写
+│   │   ├── infrastructure/           SQLite、checkpointer、LLM、Chroma、BM25、精排、MCP
+│   │   ├── tools/                    Agent 工具分发与参数适配
+│   │   ├── bootstrap.py              依赖装配与资源生命周期
+│   │   ├── config.py                 配置与绝对路径
+│   │   └── main.py                   FastAPI 入口
+│   ├── tests/                        自动化测试与聊天 E2E
+│   ├── scripts/                      演示数据、评测与诊断脚本
+│   ├── pyproject.toml
+│   └── uv.lock
+├── sample_docs/                      演示知识库文档
+├── eval/                             检索与生成评测集
+├── db/                               会话数据库与上传文档
+└── data/                             Chroma 与 BM25 索引
 ```
-┌───────────────────────────── Web 前端 (Vue 3 + Vite) ─────────────────────────────┐
-│  DocumentList(上传/列表/删除)   SessionList(会话)   ChatArea(流式问答/引用溯源)     │
-└───────────────┬────────────────────────────────────────────────┬──────────────────┘
-                │ REST (/api/v1/documents,sessions)              │ POST /chat/stream (SSE)
-┌───────────────▼────────────────────────────────────────────────▼──────────────────┐
-│                              FastAPI 服务层 (app/api)                              │
-└───────┬────────────────────────────────────┬──────────────────────────────────────┘
-        │                                    │
-┌───────▼───────────┐              ┌─────────▼────────────┐
-│  DocumentManager  │              │   RAGAgent (agent)   │
-│  入库编排/回滚     │              │  checkpointer 生命周期│
-└───────┬───────────┘              └─────────┬────────────┘
-        │                                    │
-┌───────▼────────────────────────────────────▼────────────┐
-│           LangGraph 图（app/rag/graph.py）                 │
-│  START → route_intent ──→ chitchat_node → END             │
-│             ├→ rewrite_question → retrieve                │
-│             │                    ├→ generate → END        │
-│             │                    └→ generate_no_info → END│
-│             └→ tool_node → generate_tool → END            │
-└───────┬──────────────────────────────┬───────────────────┘
-        │                              │
-┌───────▼──────────────┐   ┌───────────▼─────────────┐
-│  混合检索管线          │   │  双存储                  │
-│  Chroma(稠密)          │   │  checkpointer(消息状态)  │
-│  BM25(稀疏)            │   │  sessions 表(业务元数据) │
-│  RRF 融合 → 精排       │   │  documents.json(侧车)   │
-└──────────────────────┘   └─────────────────────────┘
+
+```mermaid
+flowchart TD
+    Web[Vue 前端] -->|HTTP / SSE| API[FastAPI 路由]
+    API --> Services[认证、会话与聊天服务]
+    API --> Documents[文档入库服务]
+    Services --> Graph[LangGraph 问答编排]
+    Graph --> Retrieval[混合检索与回答生成]
+    Graph --> Tools[Agent 工具分发]
+    Tools --> Reimbursement[报销业务服务]
+    Tools --> MCP[高德 MCP 客户端]
+    Services --> Repositories[数据仓储]
+    Reimbursement --> Repositories
+    Repositories --> SQLite[(SQLite)]
+    Graph --> Checkpoint[持久化 checkpointer]
+    Checkpoint --> SQLite
+    Documents --> Index[Chroma / BM25]
+    Retrieval --> Index
 ```
+
+路由处理 HTTP 协议，服务组织业务流程，仓储负责持久化，基础设施提供模型、索引和外部客户端。`bootstrap.py` 集中装配依赖。图执行产生结构化应用事件，由路由层编码为 SSE。
 
 ## 三、技术栈
 
@@ -89,7 +107,7 @@ RAG 流水线有**明确、固定的执行顺序**（检索 → 生成），且�
 2. 系统提示词约束"只依据参考资料回答，禁止编造"；
 3. 温度设 0.3（生成偏保守）；
 4. 引用溯源让用户能核对来源（事后可查）；
-5. RAGAS 评估：`eval/questions.json` 提供 50 题评估集，`scripts/ragas_eval.py` 记录 Context Recall / Context Precision / Faithfulness / Answer Relevancy，用于回归验证。
+5. RAGAS 评估：`eval/questions.json` 提供 50 题评估集，`backend/scripts/ragas_eval.py` 记录 Context Recall / Context Precision / Faithfulness / Answer Relevancy，用于回归验证。
 
 ### 8. 双索引一致性
 **唯一事实源 = Chroma collection**。BM25 索引不自建语料，每次增删文档后由 DocumentManager 从 Chroma **全量重建**（全量重建对万级块以下规模成本可接受，换来逻辑简单、绝无脏索引）。重建期间检索读旧索引（先 build 后替换引用，Python 赋值原子），不中断服务。
@@ -104,28 +122,39 @@ MinerU 解析 PDF 可能分钟级，同步处理会阻塞 HTTP。设计：`inges
 
 ## 五、快速开始
 
+后端命令在 `backend/` 执行。首次配置时，将 `backend/.env.example` 复制为 `backend/.env` 并填写密钥。后端按顺序使用已有环境变量、`backend/.env`、仓库根目录 `.env`。
+
 ```bash
-# 1. 安装后端依赖
+# 终端 1，从仓库根目录进入后端
+cd backend
 uv sync
-
-# 2. 配置密钥：复制 .env.example 为 .env 并填入
-#    DEEPSEEK_API_KEY（DeepSeek）、DASHSCOPE_API_KEY（阿里云百炼）、MINERU_TOKEN（可选，PDF 解析）
-
-# 3. 生成演示文档（sample_docs/）
 uv run python scripts/generate_sample_docs.py
-
-# 4. 启动后端（:8002）
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8002 --reload
-
-# 5. 启动前端（:5173，另开终端）
-cd frontend && npm install && npm run dev
 ```
 
-打开 http://127.0.0.1:5173 → 上传 sample_docs/ 下的文档 → 提问。
+```bash
+# 终端 2，从仓库根目录进入前端
+cd frontend
+npm install
+npm run dev
+```
 
-演示数据说明：为避免使用真实企业的敏感制度和个人信息，项目使用自构造的“云帆科技”演示文档，模拟考勤、请假、差旅、报销和信息安全等企业制度。数据内容是虚构的，但文档之间的引用关系、边界问题和评估场景按企业知识库使用方式设计。
+打开 http://127.0.0.1:5173，上传 `sample_docs/` 下的文档并提问。演示文档使用自构造的“云帆科技”资料，覆盖考勤、请假、差旅、报销和信息安全制度。
 
-生产模式：`cd frontend && npm run build` 后 FastAPI 直接托管 http://127.0.0.1:8002（前端构建产物输出到 `app/static/dist`）。当前项目定位为本地可运行演示版，Docker/Nginx 公网部署仍是后续工作。
+自动化验证与演示数据准备（在 `backend/` 执行）：
+
+```bash
+uv run python -m unittest discover -s tests -v
+uv run python scripts/upload_demo_docs.py
+uv run python tests/test_chat_e2e.py
+uv run python scripts/seed_demo_business_data.py
+```
+
+聊天 E2E 需要启动后端并完成文档入库。高德 MCP 联调使用 `uv run python scripts/probe_tool_e2e.py`，需要配置 `AMAP_KEY`。
+
+前端生产构建：在 `frontend/` 执行 `npm run build`，产物位于 `frontend/dist/`，FastAPI 启动时从该目录托管页面。当前项目支持本地运行演示，Docker/Nginx 公网部署列入后续规划。
+
+运行时数据仍位于仓库根目录的 `db/`、`data/`、`eval_out/`，配置路径由仓库位置派生，支持使用 `RAG_BASE_DIR` 指定数据根目录。已有 SQLite 会话中的检索结果类型路径由 checkpointer 读取适配处理。
 
 ## 六、功能体验
 

@@ -14,7 +14,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../app/static/dist', // 生产构建直接输出到 FastAPI 挂载目录
+    outDir: 'dist', // FastAPI 从 frontend/dist 托管生产资源
     emptyOutDir: true,
   },
 })
