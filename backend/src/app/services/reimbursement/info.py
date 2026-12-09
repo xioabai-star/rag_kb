@@ -5,6 +5,7 @@ def collect_reimbursement_info(
     new_info: dict,        #这一轮用户补充的新信息
 ) -> dict:
     """合并报销信息，并返回仍需补充的字段。"""
+    # 每轮只合并本次提取到的有效值。例如只补充费用时，上一轮的城市仍在副本中。
     info = current_info.copy()
     for field, value in new_info.items():
         if value:

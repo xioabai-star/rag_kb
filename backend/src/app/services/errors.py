@@ -19,3 +19,7 @@ class AccessDeniedError(ServiceError):
 
 class NotFoundError(ServiceError):
     """目标数据不存在。"""
+
+
+class ConflictError(ServiceError):
+    """请求与业务数据的当前状态冲突。"""

@@ -10,10 +10,12 @@ async def create_reimbursement_draft(
     thread_id: str,
     city: str,
     nightly_amount_fen: list[int],
+    stay_details: dict[str, str] | None = None,
 ) -> dict:
     return await ReimbursementService(store).create_draft(
         user_id=user_id,
         thread_id=thread_id,
         city=city,
         nightly_amount_fen=nightly_amount_fen,
+        stay_details= stay_details,
     )
