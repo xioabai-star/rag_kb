@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends
 from fastapi.security import OAuth2PasswordRequestForm
 
-from app.api.security import get_current_user
+from app.routers.security import get_current_user
 from app.bootstrap import get_auth_service
 from app.schemas.auth import RegisterRequest
 from app.services.auth import AuthService

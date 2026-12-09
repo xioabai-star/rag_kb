@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, UploadFile
 
-from app.api.security import get_current_user
+from app.routers.security import get_current_user
 from app.bootstrap import get_document_service
 
 router = APIRouter(

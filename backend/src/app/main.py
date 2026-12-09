@@ -5,24 +5,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app import config
-from app.api import auth, chat, documents, sessions
-from app.api.errors import register_error_handlers
 from app.bootstrap import lifespan
-from app.infrastructure.logger import logger
+from app.infrastructure.logger import RequestTrace, logger
+from app.router import api_router
+from app.routers.errors import register_error_handlers
 
 app = FastAPI(title="RAG 企业知识库问答系统", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
 register_error_handlers(app)
+app.add_middleware(RequestTrace)
 
-for router in (documents.router, chat.router, sessions.router, auth.router):
-    app.include_router(router, prefix="/api/v1")
-
-
-@app.get("/api/v1/health")
-async def health() -> dict:
-    return {"status": "ok"}
+app.include_router(api_router, prefix="/api/v1")
 
 
 if config.STATIC_DIR.exists():

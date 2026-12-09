@@ -3,8 +3,8 @@
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from app.api.security import get_current_user
-from app.api.sse import event_response
+from app.routers.security import get_current_user
+from app.routers.sse import event_response
 from app.bootstrap import get_chat_service
 from app.schemas.chat import ChatRequest
 from app.services.chat import ChatService

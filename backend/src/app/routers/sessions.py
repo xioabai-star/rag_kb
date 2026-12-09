@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends
 
-from app.api.security import get_current_user
+from app.routers.security import get_current_user
 from app.bootstrap import get_session_service
 from app.services.sessions import SessionService
 
