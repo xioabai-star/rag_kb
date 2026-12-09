@@ -1,128 +1,145 @@
-"""高德地图 MCP 工具（模块 13）：把外部世界接进问答图。
-
-AmapTools：MCP 客户端会话（懒加载单例）+ 两个工具——
-route_plan（地理编码→路线规划显式链）与 weather（单步调用）。
-内部工具（报销）自研直连；外部工具走 MCP 标准协议（架构取舍见 README）。
-"""
+"""高德只读 MCP 工具。复用连接，在限定时间内重试一次传输故障。"""
+import asyncio
 import json
 import logging
-import threading
+from time import perf_counter
 
-import asyncio
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
+from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
+from httpx2 import HTTPStatusError, TransportError
+from mcp.client.client import Client
 
 from app import config
-
+from app.infrastructure.logger import trace_id
 
 logger = logging.getLogger(__name__)
 AMAP_MCP_URL = "https://mcp.amap.com/mcp?key={key}"
 
 
+class MapError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _retryable(error: Exception) -> bool:
+    if isinstance(error, ExceptionGroup):
+        return all(_retryable(item) for item in error.exceptions)
+    if isinstance(error, HTTPStatusError):
+        return error.response.status_code in (408, 429) or error.response.status_code >= 500
+    return isinstance(error, (OSError, TransportError, EndOfStream, BrokenResourceError, ClosedResourceError))
+
+
 class AmapTools:
-    """高德地图 MCP 客户端（懒加载单例 + 会话复用）：对外提供 route_plan 与 weather 两个工具"""
+    """单次预算覆盖建连和一次工具调用，整链预算还包括排队、重试及两次地理编码。"""
+    call_timeout = 8
+    chain_timeout = 25
+
     def __init__(self):
-        self._session = None            # MCP 会话（第一个调用时创建）
-        self._lock = asyncio.Lock()     # 串行化保护（防并发写乱共享连接）
-        self._ctx = None                # 存连接对象，作废时好关闭（资源清理）
-        logger.info("AmapTools 实例已创建")
+        self._lock = asyncio.Lock()
+        self._owner = None
+        self._ready = None
 
-    async def _get_session(self) -> ClientSession:
-        """没会话就建一个（调用方已拿到锁，这里不用加锁）"""
-        if self._session is None:
-            if not config.AMAP_KEY:
-                raise RuntimeError("高德地图(AMAP_KEY) API 密钥未配置，请添加环境变量 AMAP_KEY")
-            ctx = streamable_http_client(AMAP_MCP_URL.format(key = config.AMAP_KEY))
-            read, write = await ctx.__aenter__() # 手动进入：进入后不退，会话长期存活
-            session = ClientSession(read, write)
-            await session.__aenter__() #2.x 进入即完成协议握手（实测无需再 initialize）
-            self._ctx, self._session = ctx, session
-            logger.info("高德 MCP 会话已建立")
-        return self._session
+    async def _own_session(self, ready):
+        # MCP 的异步上下文必须由同一个任务打开和关闭。
+        try:
+            async with Client(AMAP_MCP_URL.format(key=config.AMAP_KEY), mode="legacy") as client:
+                ready.set_result(client)
+                await asyncio.Event().wait()
+        except Exception as exc:
+            if not ready.done():
+                ready.set_exception(exc)
 
+    async def _session(self):
+        if self._owner is None or self._owner.done():
+            self._ready = asyncio.get_running_loop().create_future()
+            self._owner = asyncio.create_task(self._own_session(self._ready))
+        return await asyncio.shield(self._ready)
 
-    async def _discard_session(self) -> None:
-        """作废旧会话：尽力关闭连接 + 清引用。 下次调用自动重建（断线自愈）"""
-        ctx, session = self._ctx, self._session
-        self._ctx,self._session = None, None
-        for closer in (session, ctx):
-            if closer is not None:
-                try:
-                    await closer.__aexit__(None, None, None)
-                except Exception as e:
-                    pass
-        logger.warning("高德 MCP 会话已作废，下次调用自动重建")
+    async def _discard_session(self):
+        owner, self._owner = self._owner, None
+        ready, self._ready = self._ready, None
+        if owner is not None:
+            owner.cancel()
+            await asyncio.gather(owner, return_exceptions=True)
+        if ready is not None and ready.done() and not ready.cancelled():
+            ready.exception()
 
-    async def aclose(self) -> None:
-        """
-        显式关闭会话（FastAPI shutdown / 脚本收尾时调用）。
-        没有这个出口，程序结束时连接会被垃圾回收在"错误时机"清理（事件循环已关），
-        表现为脚本退出时报 cancel scope 错——资源要管到程序结束。
-        """
+    async def aclose(self):
         async with self._lock:
             await self._discard_session()
 
-
-    async def _call(self, tool_name: str, args: dict) -> str:
-        """一次 MCP 调用： 锁内 拿会话 -> 调用 -> 结果文本化"""
+    async def _call(self, name: str, arguments: dict) -> str:
+        if not config.AMAP_KEY:
+            raise MapError("map_config", "请配置 AMAP_KEY。")
         async with self._lock:
-            session = await self._get_session()
-            try:
-                result = await session.call_tool(tool_name, args)
-                parts = [getattr(b, "text", str(b)) for b in result.content]
-                return "\n".join(p for p in parts if p)
-            except Exception as e:
-                logger.error(f"MCP 调用 {tool_name} 失败：{e}", exc_info=True)
-                await self._discard_session()
-                raise
+            for attempt in (1, 2):
+                start = perf_counter()
+                outcome = "ok"
+                try:
+                    async with asyncio.timeout(self.call_timeout):
+                        client = await self._session()
+                        result = await client.call_tool(name, arguments)
+                    body = "\n".join(block.text for block in result.content if hasattr(block, "text"))
+                    if result.is_error or not body:
+                        raise MapError("map_result", "高德未返回可用结果，请核对地点。")
+                    return body
+                except MapError as exc:
+                    outcome = exc.code
+                    raise
+                except asyncio.CancelledError:
+                    outcome = "cancelled"
+                    await self._discard_session()
+                    raise
+                except Exception as exc:
+                    outcome = "map_timeout" if isinstance(exc, TimeoutError) else "map_transport"
+                    await self._discard_session()
+                    if attempt == 2 or not _retryable(exc):
+                        raise MapError(outcome, "地图服务暂时不可用，请稍后重试。") from None
+                finally:
+                    logger.info("trace_id=%s tool=%s attempt=%d result=%s elapsed_ms=%.0f",
+                                trace_id.get(), name, attempt, outcome, (perf_counter()-start)*1000)
 
-    # ---------- 工具 1：出行路线（显式链：地名 → 坐标 → 公交方案） ----------
-    async def route_plan(self, origin: str, destination: str) -> str:
-        """
-        链式编排： geo（起点） -> geo（终点） -> transit（路线规划）
-        geo 返回里自带城市，自动填跨城参数（工具喂工具的活实例）。
-        业务失败（地名查不到/高德报错）→ 返回话术文本，不抛异常：
-        generate_tool 总要有话可说——抛异常会让整条 SSE 流挂 error 帧。
-        """
+    async def _geocode(self, address: str):
+        raw = await self._call("maps_geo", {"address": address})
         try:
-            geo1 = json.loads(await self._call("maps_geo",{"address": origin})) #json.load 是把json文本解析成python对象，这里是解析成dict了
-            geo2 = json.loads(await self._call("maps_geo",{"address": destination}))
-            r1, r2 = geo1["results"][0], geo2["results"][0]  # 取第一个候选
-            loc1, loc2 = r1["location"], r2["location"]  # "经度,纬度"
-            city1 = r1.get("city") or r1.get("province")  # 城市参数（同城两次传同一值）
-            city2 = r2.get("city") or r2.get("province")
-            plan = await self._call(
-                "maps_direction_transit_integrated",
-                {"origin": loc1, "destination": loc2, "city": city1, "cityd": city2},
-            )
-            return(
-                f"起点： {origin}（{loc1}）\n"
-                f"终点： {destination}（{loc2}）\n\n"
-                f"路线规划：\n{plan}"
-            )
-        except Exception as e:
-            logger.warning(f"出行路线查询失败：{origin} -> {destination}: {e}")
-            return f"路线查询失败（{e}）。请把出发地和目的地说得更具体（含城市），再试一次。"
+            place = json.loads(raw)["results"][0]
+            location, city = place["location"], place.get("city") or place.get("province")
+            if not location or not city:
+                raise ValueError
+            return location, city
+        except (ValueError, TypeError, IndexError, KeyError, AttributeError):
+            raise MapError("map_place", "未找到地点，请补充城市和地址。") from None
+
+    async def route_plan(self, origin: str, destination: str) -> str:
+        if not origin.strip() or not destination.strip():
+            return "路线查询失败（map_input）：请补充起点和终点。"
+        try:
+            async with asyncio.timeout(self.chain_timeout):
+                start, city = await self._geocode(origin)
+                end, cityd = await self._geocode(destination)
+                plan = await self._call("maps_direction_transit_integrated", {
+                    "origin": start, "destination": end, "city": city, "cityd": cityd,
+                })
+                return f"起点：{origin}（{start}）\n终点：{destination}（{end}）\n路线规划：\n{plan}"
+        except TimeoutError:
+            return "路线查询失败（map_timeout）：路线规划超时，请稍后重试。"
+        except MapError as exc:
+            return f"路线查询失败（{exc.code}）：{exc}"
 
     async def weather(self, city: str) -> str:
-        """单步工具：查城市天气（maps_weather 支持城市名）。失败同样转话术。"""
+        if not city.strip():
+            return "天气查询失败（map_input）：请补充城市。"
         try:
-            return await self._call("maps_weather", {"city": city})
-        except Exception as e:
-            logger.warning(f"天气查询失败：{city}: {e}")
-            return f"天气查询失败（{e}）。请把城市说具体点，再试一次。"
+            async with asyncio.timeout(self.chain_timeout):
+                return await self._call("maps_weather", {"city": city})
+        except TimeoutError:
+            return "天气查询失败（map_timeout）：天气查询超时，请稍后重试。"
+        except MapError as exc:
+            return f"天气查询失败（{exc.code}）：{exc}"
 
 
-# ==================== 进程级单例 ====================
-# 与 reranker 同款模式：模块级锁 + 双重检查（防并发首次创建重复建连接）
-_instance: AmapTools | None = None   # 模块级单例
-_lock = threading.Lock()
+_instance = AmapTools()
 
 
 def get_amap_tools() -> AmapTools:
-    global _instance
-    if _instance is None:
-        with _lock:
-            if _instance is None:
-                _instance = AmapTools()
     return _instance

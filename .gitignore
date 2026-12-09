@@ -23,6 +23,7 @@ docs/
 
 # ---- 一次性诊断脚本 ----
 backend/scripts/probe_*.py
+!backend/scripts/probe_tool_e2e.py
 backend/scripts/test_single_eval.py
 
 # ---- 前端 ----
