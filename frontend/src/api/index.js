@@ -26,7 +26,9 @@ async function _json(res) {
       const body = await res.json()
       if (body.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
     } catch (_) { /* 非 JSON 响应 */ }
-    throw new Error(detail)
+    const error = new Error(detail)
+    error.status = res.status
+    throw error
   }
   return res.json()
 }
@@ -49,3 +51,20 @@ export const deleteSession = (threadId) =>
 
 export const getSessionMessages = (threadId) =>
   apiFetch(`${BASE}/sessions/${threadId}/messages`).then(_json)
+
+const draftUrl = taskId => `${BASE}/reimbursement/drafts/${encodeURIComponent(taskId)}`
+
+const writeDraft = (url, method, body) => apiFetch(url, {
+  method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}).then(_json)
+
+export const reviseReimbursementDraft = (taskId, data) => writeDraft(draftUrl(taskId), 'PUT', data)
+export const cancelReimbursementDraft = (taskId, revision) =>
+  writeDraft(`${draftUrl(taskId)}/cancel`, 'POST', { expected_revision: revision })
+export const getReimbursementClaim = id =>
+  apiFetch(`${BASE}/reimbursement/claims/${encodeURIComponent(id)}`).then(_json)
+
+export const getReimbursementDraft = taskId => apiFetch(draftUrl(taskId)).then(_json)
+
+export const confirmReimbursementDraft = (taskId, revision, key) =>
+  writeDraft(`${draftUrl(taskId)}/confirm`, 'POST', { expected_revision: revision, idempotency_key: key })

@@ -5,20 +5,30 @@
 //   status      → 意图（kb_question/chitchat）/ 回答状态（ok/no_info）
 //   message     → 流式 token（逐字追加）
 //   references  → 引用溯源表
-//   done        → 流结束（含完整回答与引用）
+//   done        → 本轮回复结束；创建草稿时还会带回任务编号，供卡片查询办理状态
 //   error       → 异常
 import { ref } from 'vue'
-import { getToken } from '../auth'
+import { getToken, clearToken } from '../auth'
 
 export function useChatStream() {
   const isStreaming = ref(false)
   const error = ref('')
+  let activeController = null
+
+  const cancelStream = () => {
+    activeController?.abort()
+    activeController = null
+    isStreaming.value = false
+  }
 
   /**
    * 发起流式问答。handlers: { session, status, message, references, done, error }
    * 返回最终 thread_id（新会话时由 session 帧确定）。
    */
   async function streamChat(message, threadId, handlers) {
+    if (isStreaming.value) return
+    const controller = new AbortController()
+    activeController = controller
     isStreaming.value = true
     error.value = ''
     try {
@@ -29,7 +39,13 @@ export function useChatStream() {
         method: 'POST',
         headers,
         body: JSON.stringify({ message, thread_id: threadId || null }),
+        signal: controller.signal,
       })
+      if (res.status === 401) {
+        clearToken()
+        window.dispatchEvent(new CustomEvent('auth-expired'))
+        throw new Error('登录已过期，请重新登录。')
+      }
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
 
       const reader = res.body.getReader()
@@ -50,10 +66,14 @@ export function useChatStream() {
         }
       }
     } catch (e) {
+      if (controller.signal.aborted) return
       error.value = e.message || String(e)
       handlers?.error?.({ error: error.value })
     } finally {
-      isStreaming.value = false
+      if (activeController === controller) {
+        activeController = null
+        isStreaming.value = false
+      }
     }
   }
 
@@ -78,5 +98,5 @@ export function useChatStream() {
     }
   }
 
-  return { isStreaming, error, streamChat }
+  return { isStreaming, error, streamChat, cancelStream }
 }
