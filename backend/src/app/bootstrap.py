@@ -21,10 +21,11 @@ def get_rag_agent():
 
 @lru_cache
 def get_session_service():
+    from app.repositories.reimbursement import reimbursement_store
     from app.repositories.session import session_store
     from app.services.sessions import SessionService
 
-    return SessionService(session_store, get_rag_agent())
+    return SessionService(session_store, get_rag_agent(), reimbursement_store)
 
 
 @lru_cache

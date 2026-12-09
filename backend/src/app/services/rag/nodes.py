@@ -17,7 +17,15 @@ from app.services.rag.prompts import (
     TOOL_SYSTEM_PROMPT,
     TOOL_MAP_SYSTEM_PROMPT,
 )
+from decimal import Decimal
 
+from app.schemas.reimbursement import ReimbursementInfoParams
+from app.services.reimbursement.info import collect_reimbursement_info
+
+from langchain_core.runnables import RunnableConfig
+from app.repositories.reimbursement import reimbursement_store
+from app.tools.reimbursement_tools import create_reimbursement_draft
+from app.services.reimbursement.policy_reference import find_lodging_policy_reference
 if TYPE_CHECKING:
     from app.services.rag.hybrid_retriever import HybridRetriever
 
@@ -37,6 +45,10 @@ async def route_intent(state: RAGState) -> dict:
             for m in recent
             if m.content
         )
+    has_pending_application = bool(
+    state.get("reimbursement_info")
+    or state.get("reimbursement_missing_fields")
+)
 
     result = await llm.with_structured_output(RouteIntent).ainvoke(
         f"""你是企业知识库的问询意图分类器。根据用户消息判断它是知识库问题、闲聊还是查个人业务数据。
@@ -45,7 +57,7 @@ async def route_intent(state: RAGState) -> dict:
          - kb_question：询问公司制度、审批/报销流程、产品与工具的使用方法等，有明确"规定或做法"可查证的问题。例如"年假没休完能攒到明年吗"、"打卡提示设备不在范围怎么办"。
          - chitchat：问候、寒暄、闲聊、纯个人话题或与公司规定无关的问题；也包括询问助手本身能做什么、请求助手做文档之外的事（写周报、做会议纪要、翻译等）。例如"在吗"、"今天天气不错"。
          - tool_request：用户想查询他**自己的业务数据/记录/进度**，如报销单状态、审批进度等,例如"帮我查一下我的报销单"、"我上个月提交的报销审批到哪一步了"。或者用户想要查询某地的天气，例如："上海今天的天气怎么样?",或者用户想要查询某两地之间的交通路线，例如："上海到北京要怎么去?"。
-
+         - reimbursement_apply：当前会话正在收集报销申请信息：{has_pending_application}如果正在收集，且用户本轮是在补充城市、住宿费用、日期或出差事由，归为 reimbursement_apply。明确询问制度、已有报销单、天气或路线时，按当前问题分类。只有 tool_request 需要填写 tool_name。用户明确要求申请住宿报销或生成住宿报销草稿时，归为 reimbursement_apply。
          示例：
          用户：入职试用期的话，工资咋算？ → kb_question
          用户：我早上可以8点半就来上班吗？ → kb_question
@@ -208,6 +220,10 @@ async def generate_no_info(state: RAGState) -> dict:
 async def generate_tool(state: RAGState) -> dict:
     """工具结果生成：按 tool_name 选 prompt——报销（个人数据）与地图（外部查询）话术不同。"""
     if state.get("tool_name") in ("route", "weather"):
+        result = state["tool_result"]
+        if result.startswith(("路线查询失败（", "天气查询失败（")):
+            return {"answer": result, "messages": [AIMessage(content=result)],
+                    "references": [], "status": "error"}
         sys_prompt, status = TOOL_MAP_SYSTEM_PROMPT, "tool_map"
     else:
         sys_prompt, status = TOOL_SYSTEM_PROMPT, "tool"
@@ -225,5 +241,145 @@ async def generate_tool(state: RAGState) -> dict:
         "status": status,
     }
 
+async def collect_reimbursement_info_node(state: RAGState) -> dict:
+    """提取本轮信息，合并已收集的信息并返回缺失字段。"""
+    current_info = state.get("reimbursement_info", {})
 
+    extracted = await llm.with_structured_output(
+        ReimbursementInfoParams
+    ).ainvoke([
+        SystemMessage(content=(
+            "你负责提取用户本轮明确提供的报销信息。"
+            "city 是出差城市，reason 是出差事由。"
+            "check_in_date 和 check_out_date 分别是入住和退房日期，"
+            "日期使用 YYYY-MM-DD 格式。"
+            "nightly_amounts_yuan 是每晚费用明细，"
+            "使用单位为元的纯数字字符串列表。"
+            "未提供或无法确定的字段返回 null。"
+        )),
+        HumanMessage(content=state["messages"][-1].content),
+    ])
+
+    # 去掉本轮未提供的字段。模型给出的元单独换算为分，再与会话已有信息合并。
+    new_info = extracted.model_dump(
+        exclude={"nightly_amounts_yuan"},
+        exclude_none=True,
+    )
+
+    if extracted.nightly_amounts_yuan is not None:
+        nightly_amount_fen = []
+        for amount in extracted.nightly_amounts_yuan:
+            amount_fen = Decimal(amount) * 100
+            if amount_fen != amount_fen.to_integral_value():
+                raise ValueError("每晚费用最多保留两位小数")
+            nightly_amount_fen.append(int(amount_fen))
+
+        new_info["nightly_amount_fen"] = nightly_amount_fen
+
+    result = collect_reimbursement_info(current_info, new_info)
+
+    return {
+        "reimbursement_info": result["info"],
+        "reimbursement_missing_fields": result["missing_fields"],
+    }
+
+def route_by_reimbursement_info(state: RAGState) -> str:
+    if state["reimbursement_missing_fields"]:
+        return "ask_reimbursement_info"
+
+    return "create_reimbursement_draft"
+
+
+def _reimbursement_reply(answer: str, status: str, *, task_id: str | None = None) -> dict:
+    return {
+        "answer": answer,
+        "messages": [AIMessage(
+            content=answer,
+            response_metadata={"reimbursement_task_id": task_id} if task_id else {},
+        )],
+        "status": status,
+        "references": [],
+    }
+
+
+async def ask_reimbursement_info_node(state: RAGState) -> dict:
+    labels = {
+        "city": "出差城市",
+        "nightly_amount_fen": "每晚住宿费用",
+        "check_in_date": "入住日期",
+        "check_out_date": "退房日期",
+        "reason": "出差事由",
+    }
+    missing = state["reimbursement_missing_fields"]
+    fields = "、".join(label for key, label in labels.items() if key in missing)
+    return _reimbursement_reply(f"请补充{fields}。", "collecting_info")
+
+
+async def create_reimbursement_draft_node(
+    state: RAGState, config: RunnableConfig
+) -> dict:
+    user_id = state.get("user_id")
+    if not user_id:
+        return _reimbursement_reply("请登录后再创建报销草稿。", "error")
+
+    info = state["reimbursement_info"]
+    try:
+        result = await create_reimbursement_draft(
+            store=reimbursement_store,
+            user_id=user_id,
+            thread_id=config["configurable"]["thread_id"],
+            city=info["city"],
+            nightly_amount_fen=info["nightly_amount_fen"],
+            stay_details={
+                key: info[key]
+                for key in ("check_in_date", "check_out_date", "reason")
+            },
+        )
+    except ValueError as exc:
+        return _reimbursement_reply(str(exc), "collecting_info")
+
+    draft = result["draft"]
+    policy = draft["policy_check"]
+
+    nightly_amounts = "、".join(
+        f"{Decimal(amount_fen) / 100:.2f} 元"
+        for amount_fen in draft["nightly_amount_fen"]
+    )
+    total_yuan = Decimal(draft["amount_fen"]) / 100
+    limit_yuan = Decimal(policy["daily_limit_fen"]) / 100
+    excess_yuan = Decimal(policy["excess_amount_fen"]) / 100
+
+    lines = [
+        "已保存住宿报销草稿，请核对以下信息。",
+        "",
+        f"- 出差城市：{draft['city']}",
+        f"- 住宿日期：{draft['check_in_date']} 入住，"
+        f"{draft['check_out_date']} 退房，共 {draft['nights']} 晚",
+        f"- 出差事由：{draft['reason']}",
+        f"- 每晚费用：{nightly_amounts}",
+        f"- 合计：{total_yuan:.2f} 元",
+        f"- 住宿限额：每晚 {limit_yuan:.2f} 元（规则 {policy['rule_id']}）",
+    ]
+
+    if policy["within_limit"]:
+        lines.append("- 校验结果：每晚费用均符合限额。")
+    else:
+        lines.append(f"- 校验结果：超标金额合计 {excess_yuan:.2f} 元。")
+
+    lines.append(f"- 草稿编号：{result['task_id']}")
+
+    reference = draft.get("policy_reference")
+
+    if reference is not None:
+        lines.append(f"- 制度依据：{reference['filename']} [{reference['index']}]")
+    else:
+        lines.append("- 制度依据：当前知识库未找到对应的原文。")
+
+    answer = "\n".join(lines)
+    return {
+        **_reimbursement_reply(answer, "draft_created", task_id=result["task_id"]),
+        "references": [reference] if reference is not None else [],
+        "reimbursement_info": {},
+        "reimbursement_missing_fields": [],
+    }
 # ==================== 图构建 ====================

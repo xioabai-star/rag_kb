@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import logging
+from time import perf_counter
 from typing import AsyncGenerator
 
 import aiosqlite
@@ -11,7 +11,8 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app import config
 from app.infrastructure.checkpoints import open_checkpointer
-from app.infrastructure.logger import logger
+from app.infrastructure.logger import logger, trace_id
+from app.services.rag.telemetry import TurnMetrics
 
 from app.services.rag.graph import build_graph
 
@@ -79,7 +80,10 @@ class RAGAgent:
 
         注意：inputs 只传消息，thread_id 走 config —— checkpointer 自动续接该会话历史。
         """
-        config_runtime = {"configurable": {"thread_id": thread_id}}
+        metrics = TurnMetrics(trace_id.get())
+        started = perf_counter()
+        first_content_ms = None
+        config_runtime = {"configurable": {"thread_id": thread_id}, "callbacks": [metrics]}
         inputs = {
             "messages": [HumanMessage(content=message)],
             "user_id": user_id,  # 身份接力棒：API 层 → state → SQL WHERE
@@ -89,6 +93,7 @@ class RAGAgent:
         final_answer = ""
         final_status = ""
         final_references: list[dict] = []
+        draft_fields = {}
 
         try:
             # stream_mode=["messages","updates"]：token 级 + 节点级双流
@@ -119,11 +124,17 @@ class RAGAgent:
                     ):
                         content = token.content
                         if content:
+                            if first_content_ms is None:
+                                first_content_ms = round((perf_counter() - started) * 1000)
                             final_answer += content
                             yield _event(EVT_MESSAGE, type="message", content=content)
 
                 elif event_type == "updates":
                     for node_name, update in data.items():
+                        if node_name == "create_reimbursement_draft":
+                            for msg in update.get("messages", []):
+                                if isinstance(msg, AIMessage):
+                                    draft_fields = self._draft_fields(msg)
                         frames, status, refs = self._node_update_events(
                             node_name, update
                         )
@@ -131,20 +142,36 @@ class RAGAgent:
                             yield f
                         if status:
                             final_status = status
+                            final_answer = final_answer or update.get("answer", "")
                         if refs:
                             final_references[:] = refs
 
             # 流结束：把最终回答 + 引用一次性发给前端收尾
+            if first_content_ms is None and final_answer:
+                first_content_ms = round((perf_counter() - started) * 1000)
             yield _event(
                 EVT_DONE,
                 type="done",
                 content=final_answer,
                 status=final_status,
                 references=final_references,
+                **draft_fields,
             )
         except Exception as e:  # noqa: BLE001 —— SSE 流必须由 error 帧结束
+            final_status = "error"
             logger.error(f"SSE 流异常：{e}", exc_info=True)
             yield _event(EVT_ERROR, type="error", error=str(e))
+        finally:
+            stats = dict(first_content_ms=first_content_ms, elapsed_ms=round((perf_counter() - started) * 1000),
+                         model_calls=metrics.model_calls, usage_reports=metrics.usage_reports,
+                         tokens=metrics.tokens if metrics.usage_reports else None)
+            logger.info(
+                "trace_id=%s thread_id=%s task_id=%s result=%s first_content_ms=%s "
+                "elapsed_ms=%.1f model_calls=%d usage_reports=%d reported_tokens=%s",
+                metrics.request_id, thread_id, draft_fields.get("reimbursement_task_id", "-"),
+                final_status or "interrupted", first_content_ms, stats["elapsed_ms"],
+                metrics.model_calls, metrics.usage_reports, stats["tokens"], extra={"turn_metrics": stats},
+            )
 
     @staticmethod  # 静态方法：不依赖实例属性
     def _node_update_events(
@@ -165,6 +192,8 @@ class RAGAgent:
             "generate_no_info",
             "chitchat_node",
             "generate_tool",
+            "ask_reimbursement_info",
+            "create_reimbursement_draft",
         ):
             status = update.get("status", "ok")
             frames = [_event(EVT_STATUS, type="status", status=status)]
@@ -178,6 +207,12 @@ class RAGAgent:
         return [], None, None
 
     # ==================== 会话消息（checkpointer 读档） ====================
+
+    @staticmethod
+    def _draft_fields(message: AIMessage) -> dict:
+        """实时回复和历史消息都携带同一个任务编号，供前端读取草稿的最新状态。"""
+        task_id = message.response_metadata.get("reimbursement_task_id")
+        return {"reimbursement_task_id": task_id} if task_id else {}
 
     async def get_messages(self, thread_id: str) -> dict:
         """按 thread_id 读取历史消息（纯查数据库，不触发执行）。"""
@@ -193,7 +228,7 @@ class RAGAgent:
             if isinstance(msg, HumanMessage):
                 result.append({"role": "user", "content": msg.content})
             elif isinstance(msg, AIMessage):
-                result.append({"role": "assistant", "content": msg.content})
+                result.append({"role": "assistant", "content": msg.content, **self._draft_fields(msg)})
         return {"messages": result}
 
     async def clear_messages(self, thread_id: str) -> None:

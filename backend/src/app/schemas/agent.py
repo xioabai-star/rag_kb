@@ -12,7 +12,7 @@ from app.schemas.retrieval import RetrievedChunk
 class RouteIntent(BaseModel):
     """意图分类结果（结构化输出，强制三选一）。"""
 
-    intent: Literal["kb_question", "chitchat", "tool_request"]
+    intent: Literal["kb_question", "chitchat", "tool_request", "reimbursement_apply"]
     tool_name: Literal["reimbursement", "route", "weather"] | None = (
         None  # 报销具名：tool_request 三选一；kb/chitchat 不填
     )

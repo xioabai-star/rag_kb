@@ -20,6 +20,10 @@ from app.services.rag.nodes import (
     generate_node,
     generate_no_info,
     generate_tool,
+    collect_reimbursement_info_node,
+    ask_reimbursement_info_node,
+    create_reimbursement_draft_node,
+    route_by_reimbursement_info
 )
 
 
@@ -38,6 +42,10 @@ def build_graph(retriever: HybridRetriever, checkpointer=None):
     builder.add_node("generate_no_info", generate_no_info)
     builder.add_node("tool_node", tool_node)
     builder.add_node("generate_tool", generate_tool)
+    builder.add_node("collect_reimbursement_info", collect_reimbursement_info_node)
+    builder.add_node("ask_reimbursement_info", ask_reimbursement_info_node)
+    builder.add_node("create_reimbursement_draft", create_reimbursement_draft_node)
+
     builder.add_edge(START, "route_intent")
     # 意图分流
     builder.add_conditional_edges(
@@ -47,6 +55,7 @@ def build_graph(retriever: HybridRetriever, checkpointer=None):
             "kb_question": "rewrite_question",
             "chitchat": "chitchat_node",
             "tool_request": "tool_node",
+            "reimbursement_apply": "collect_reimbursement_info",
         },
     )
     # 闲聊问答分支
@@ -65,4 +74,14 @@ def build_graph(retriever: HybridRetriever, checkpointer=None):
     builder.add_edge("tool_node", "generate_tool")
     builder.add_edge("generate_tool", END)
 
+    builder.add_conditional_edges(
+        "collect_reimbursement_info",
+        route_by_reimbursement_info,
+        {
+            "ask_reimbursement_info": "ask_reimbursement_info",
+            "create_reimbursement_draft": "create_reimbursement_draft",
+        },
+    )
+    builder.add_edge("ask_reimbursement_info", END)
+    builder.add_edge("create_reimbursement_draft", END)
     return builder.compile(checkpointer=checkpointer)

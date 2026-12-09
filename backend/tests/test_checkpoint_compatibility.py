@@ -12,8 +12,9 @@ class CheckpointCompatibilityTest(unittest.TestCase):
         stored_type = make_dataclass(
             "RetrievedChunk",
             ["chunk_id", "content", "score", "metadata"],
-            namespace={"__module__": "app.rag.hybrid_retriever"},
         )
+        # Python 3.12 在创建类时会用调用方模块覆盖 namespace 内的 __module__。
+        stored_type.__module__ = "app.rag.hybrid_retriever"
         original = stored_type("chunk-1", "住宿费标准", 0.9, {"filename": "制度.md"})
         encoded = JsonPlusSerializer().dumps_typed({"docs": [original]})
 
