@@ -12,6 +12,7 @@
 | 混合检索 | 稠密（Chroma + DashScope embedding）+ 稀疏（BM25 + jieba 中文分词）→ RRF 融合 → 本地精排（Qwen3-Reranker-0.6B） |
 | Agent 编排 | LangGraph 显式图：意图路由 → 查询改写/工具调度 → 检索或工具 → 生成/兜底 |
 | 工具调用 | 报销业务数据查询 + 高德 MCP 天气/路线，按 user_id 隔离业务数据 |
+| 住宿报销 | 多轮补参、制度校验、草稿修改与取消、人工确认、正式单据查询 |
 | 多轮对话 | AsyncSqliteSaver checkpointer 持久化会话，滑动窗口剪枝上下文 |
 | 引用溯源 | 回答标注 [n]，可展开查看来源文档、章节与原文片段 |
 | 流式输出 | SSE 协议打字机效果，前端 Vue 3 + Vite |
@@ -25,7 +26,8 @@ rag_kb/
 │   └── dist/                         生产构建产物
 ├── backend/
 │   ├── src/app/
-│   │   ├── api/                      HTTP 路由、身份依赖、SSE 编码
+│   │   ├── router.py                 挂载各业务路由
+│   │   ├── routers/                  HTTP 路由、身份依赖、SSE 编码
 │   │   ├── schemas/                  请求、图状态与检索结果结构
 │   │   ├── services/
 │   │   │   ├── rag/                  图装配、节点、检索、入库编排
@@ -54,6 +56,8 @@ flowchart TD
     Services --> Graph[LangGraph 问答编排]
     Graph --> Retrieval[混合检索与回答生成]
     Graph --> Tools[Agent 工具分发]
+    Graph -->|补齐字段，创建草稿| Reimbursement
+    API -->|查看、修改、取消或确认| Reimbursement
     Tools --> Reimbursement[报销业务服务]
     Tools --> MCP[高德 MCP 客户端]
     Services --> Repositories[数据仓储]
@@ -66,6 +70,8 @@ flowchart TD
 ```
 
 路由处理 HTTP 协议，服务组织业务流程，仓储负责持久化，基础设施提供模型、索引和外部客户端。`bootstrap.py` 集中装配依赖。图执行产生结构化应用事件，由路由层编码为 SSE。
+
+以上海住宿报销为例，用户分三轮给出城市、两晚费用、日期与事由。图在同一会话里合并字段。报销服务逐晚核对限额并附制度出处，前端凭任务编号读取草稿。用户确认后，SQLite 在同一事务中写入正式单据、任务状态和提交回执。刷新页面或重启进程后，可以凭原任务编号继续。相同确认请求重发时返回原单号。[验收报告、演示视频与复现命令](delivery/README.md)
 
 ## 三、技术栈
 
@@ -92,7 +98,7 @@ RAG 流水线有**明确、固定的执行顺序**（检索 → 生成），且�
 向量检索是"粗筛"（一阶段），计算快但精度有限。CrossEncoder 把 (query, 文档) **拼接输入模型**做精确打分，精度显著高于双塔式的向量检索，是 RAG 提升答案质量最有效的手段之一。只对 RRF 融合后的 15 个候选精排，计算量可控（CPU 约 1~3 秒）。本地部署还有数据合规优势：**文档内容不离开内网**。
 
 ### 4. 意图路由
-大量企业知识库请求是闲聊（"你好"、"谢谢"）、知识库问题或工具请求。统一走检索会：浪费 token（检索内容塞进 prompt）、降低响应质量（不相关内容干扰）、**放大幻觉风险**（模型可能硬答）。route_intent 用结构化输出将请求分为 `kb_question`、`chitchat`、`tool_request` 三类：闲聊直接回答，知识库问题进入检索，报销/天气/路线请求进入工具 dispatcher。
+`route_intent` 识别四种意图。知识库提问进入检索，闲聊直接生成回答，个人报销查询、天气和路线进入工具分发。住宿报销申请进入 `reimbursement_apply` 分支，图根据已收集字段决定追问或创建草稿。
 
 ### 5. 多轮对话与上下文管理
 - 持久化：AsyncSqliteSaver checkpointer 按 `thread_id` 存取消息状态，图运行时自动续接历史；
@@ -188,6 +194,10 @@ uv run python scripts/seed_demo_business_data.py
 | GET | /api/v1/sessions/{thread_id}/messages | 会话历史 |
 | DELETE | /api/v1/sessions/{thread_id} | 删除会话（双存储级联） |
 | GET | /api/v1/health | 健康检查 |
+| GET / PUT | /api/v1/reimbursement/drafts/{task_id} | 查看草稿或按版本修改 |
+| POST | /api/v1/reimbursement/drafts/{task_id}/confirm | 确认当前版本，返回正式单号 |
+| POST | /api/v1/reimbursement/drafts/{task_id}/cancel | 取消当前版本的草稿 |
+| GET | /api/v1/reimbursement/claims/{claim_id} | 按登录用户查看正式单据 |
 
 ## 九、安全与工程实践
 

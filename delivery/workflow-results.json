@@ -1,0 +1,128 @@
+{
+  "python": "3.12.13",
+  "platform": "Windows",
+  "passed": 20,
+  "total": 20,
+  "cases": [
+    {
+      "group": "信息收集",
+      "title": "完整输入",
+      "test": "tests.test_reimbursement_info.ReimbursementInfoTest.test_recognizes_complete_info",
+      "passed": true
+    },
+    {
+      "group": "信息收集",
+      "title": "多轮补参",
+      "test": "tests.test_reimbursement_collection_node.ReimbursementCollectionNodeTest.test_keeps_city_when_collecting_nightly_amounts",
+      "passed": true
+    },
+    {
+      "group": "信息收集",
+      "title": "修改草稿",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_edit_rechecks_rules_and_reopen_recovers_receipt",
+      "passed": true
+    },
+    {
+      "group": "制度",
+      "title": "符合标准",
+      "test": "tests.test_reimbursement_policy.ReimbursementPolicyTest.test_check_lodging_expense",
+      "passed": true
+    },
+    {
+      "group": "制度",
+      "title": "逐晚核对超标",
+      "test": "tests.test_reimbursement_policy.ReimbursementPolicyTest.test_excess_is_calculated_per_night",
+      "passed": true
+    },
+    {
+      "group": "制度",
+      "title": "缺少制度出处",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_missing_policy_evidence_blocks_confirmation",
+      "passed": true
+    },
+    {
+      "group": "确认与归属",
+      "title": "正常确认",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_confirm_writes_formal_claim",
+      "passed": true
+    },
+    {
+      "group": "确认与归属",
+      "title": "取消草稿",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_cancel_blocks_submissions_and_preserves_ownership",
+      "passed": true
+    },
+    {
+      "group": "确认与归属",
+      "title": "过期版本",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_expired_revision",
+      "passed": true
+    },
+    {
+      "group": "确认与归属",
+      "title": "他人访问",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_foreign_confirmation",
+      "passed": true
+    },
+    {
+      "group": "可靠性",
+      "title": "顺序重试",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_sequential_retry",
+      "passed": true
+    },
+    {
+      "group": "可靠性",
+      "title": "跨连接并发确认",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_concurrent_confirmations",
+      "passed": true
+    },
+    {
+      "group": "可靠性",
+      "title": "同键异版本",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_key_bound_to_request",
+      "passed": true
+    },
+    {
+      "group": "可靠性",
+      "title": "提交后丢失回执",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_lost_receipt_after_commit",
+      "passed": true
+    },
+    {
+      "group": "可靠性",
+      "title": "待确认时重开连接",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_pending_after_reopen",
+      "passed": true
+    },
+    {
+      "group": "可靠性",
+      "title": "取消后确认",
+      "test": "tests.test_reimbursement_lifecycle.ReimbursementLifecycleTest.test_cancel_then_confirm",
+      "passed": true
+    },
+    {
+      "group": "MCP",
+      "title": "天气与连接复用",
+      "test": "tests.test_amap_workflow.MapWorkflowTest.test_weather_reuses_connection",
+      "passed": true
+    },
+    {
+      "group": "MCP",
+      "title": "两次地理编码与公交",
+      "test": "tests.test_amap_workflow.MapWorkflowTest.test_route_uses_both_geocodes",
+      "passed": true
+    },
+    {
+      "group": "MCP",
+      "title": "缺少或查不到地名",
+      "test": "tests.test_amap_workflow.MapWorkflowTest.test_missing_or_unknown_address",
+      "passed": true
+    },
+    {
+      "group": "MCP",
+      "title": "超时重试与恢复",
+      "test": "tests.test_amap_workflow.MapWorkflowTest.test_timeout_then_reconnect",
+      "passed": true
+    }
+  ]
+}

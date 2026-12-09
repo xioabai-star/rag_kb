@@ -1,0 +1,18 @@
+[
+  {
+    "tool": "weather",
+    "ok": true,
+    "trace_id": "bdc21ff9e34b47ccb06e3adbc324bfc7",
+    "elapsed_ms": 1380,
+    "sample": "晴",
+    "result": "ok"
+  },
+  {
+    "tool": "route",
+    "ok": true,
+    "trace_id": "3cba15ed2d6b4807bc6721b5131b859e",
+    "elapsed_ms": 638,
+    "sample": "沿日新路步行12米左转",
+    "result": "ok"
+  }
+]
